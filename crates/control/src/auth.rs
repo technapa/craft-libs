@@ -385,15 +385,17 @@ enum IcaclsEnd {
     TimedOut,
 }
 
-/// Whether a token may go into a file after `icacls` ended this way. `custom_folder`: the file is
-/// in the folder the app's `CONTROL_DIR` names. A timeout is accepted only in the default folder,
-/// the user's own local app data, which other users can't read by default; nothing is known about
-/// the permissions of any other folder.
+/// Whether a token may go into a file after `icacls` ended this way: only once its permissions
+/// were set. A timeout gets no token in any folder (`custom_folder` or not): the default one,
+/// the user's own local app data, is private only by default, and a profile moved, redirected
+/// or opened up by an administrator isn't; a token left readable lets another account on the
+/// computer drive the app. The app still doesn't freeze (`icacls` is waited for only so long);
+/// its agents just can't connect until a later launch restricts the file.
 #[cfg(any(windows, test))]
 fn restriction_result(end: IcaclsEnd, custom_folder: bool, path: &Path) -> Result<()> {
+    let _ = custom_folder;
     match end {
         IcaclsEnd::Succeeded => Ok(()),
-        IcaclsEnd::TimedOut if !custom_folder => Ok(()),
         IcaclsEnd::TimedOut => Err(Error::new(ErrorKind::TimedOut, format!("icacls did not finish in time to restrict {}", path.display()))),
         IcaclsEnd::Failed => Err(Error::other(format!("icacls failed to restrict {}", path.display()))),
     }
@@ -471,19 +473,19 @@ mod tests {
         assert!(wait_within(failing, Duration::from_secs(5)).unwrap().is_some_and(|s| !s.success()));
     }
 
-    /// #6145's freeze fix stays in the default folder, the user's own; a folder picked with
-    /// the app's `CONTROL_DIR` gets no token unless the file was really restricted.
+    /// No folder gets a token unless the file was really restricted: an `icacls` that timed out
+    /// (#6145, waited for only so long) leaves none, in the default folder as in one picked with
+    /// the app's `CONTROL_DIR`.
     #[test]
-    fn only_the_default_folder_accepts_an_icacls_that_timed_out() {
+    fn no_folder_accepts_an_icacls_that_timed_out() {
         let path = Path::new("control/7878.token");
         for custom in [false, true] {
             assert!(restriction_result(IcaclsEnd::Succeeded, custom, path).is_ok());
             assert!(restriction_result(IcaclsEnd::Failed, custom, path).is_err());
+            let e = restriction_result(IcaclsEnd::TimedOut, custom, path).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::TimedOut);
+            assert!(e.to_string().contains("7878.token"), "{e}");
         }
-        assert!(restriction_result(IcaclsEnd::TimedOut, false, path).is_ok());
-        let e = restriction_result(IcaclsEnd::TimedOut, true, path).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::TimedOut);
-        assert!(e.to_string().contains("7878.token"), "{e}");
     }
 
     /// A file that couldn't be restricted is removed, empty and with no process file beside it, and
